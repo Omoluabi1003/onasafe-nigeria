@@ -1,8 +1,14 @@
 from datetime import datetime, timezone
 
+import os
+
 from fastapi.testclient import TestClient
 
+os.environ["ONASAFE_OPERATIONS_TOKEN"] = "test-operations-token"
+
 from apps.api.main import app
+
+OPS_HEADERS = {"Authorization": "Bearer test-operations-token"}
 
 
 client = TestClient(app)
@@ -54,6 +60,7 @@ def test_verifier_can_confirm_and_audit_decision():
 
     verified = client.post(
         f"/operations/incidents/{created['id']}/verify",
+        headers=OPS_HEADERS,
         json={
             "decision": "confirm",
             "verifier_role": "frsc",
@@ -63,5 +70,29 @@ def test_verifier_can_confirm_and_audit_decision():
 
     assert verified.status_code == 200
     assert verified.json()["verification_level"] == "verified"
-    audit = client.get("/operations/audit-log").json()
+    audit = client.get("/operations/audit-log", headers=OPS_HEADERS).json()
     assert any(entry["action"] == "verification_confirm" for entry in audit)
+
+
+def test_operations_endpoints_require_token():
+    created = client.post(
+        "/reports",
+        json={
+            "incident_type": "hazard",
+            "location": {
+                "latitude": 6.9,
+                "longitude": 3.7,
+                "coordinate_accuracy_m": 25,
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+            },
+            "description": "Unauthenticated verification attempt.",
+        },
+    ).json()
+    assert client.post(
+        f"/operations/incidents/{created['id']}/verify",
+        json={"decision": "confirm", "verifier_role": "frsc", "rationale": "x"},
+    ).status_code == 403
+    assert client.get("/operations/audit-log").status_code == 403
+    assert client.get(
+        "/operations/audit-log", headers={"Authorization": "Bearer wrong"}
+    ).status_code == 403
