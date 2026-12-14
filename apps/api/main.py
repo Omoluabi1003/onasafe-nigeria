@@ -1,9 +1,11 @@
 """FastAPI MVP for privacy-safe crash and hazard reporting."""
 
+import os
+import secrets
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from .models import (
     PublicIncident,
@@ -15,6 +17,25 @@ from .models import (
 )
 
 app = FastAPI(title="Ọ̀nàSafe Nigeria API", version="0.1.0")
+
+
+def require_operations_token(
+    authorization: str | None = Header(default=None),
+    x_operations_token: str | None = Header(default=None),
+) -> None:
+    """Operations endpoints require a shared operator token.
+
+    Set ONASAFE_OPERATIONS_TOKEN in the deployment environment and send it as
+    `Authorization: Bearer <token>` (or `X-Operations-Token`). Fails closed:
+    when the env var is unset, operations endpoints are unavailable rather
+    than public. This is a stopgap until real operator accounts exist.
+    """
+    expected = os.environ.get("ONASAFE_OPERATIONS_TOKEN")
+    provided = x_operations_token or (
+        authorization.removeprefix("Bearer ").strip() if authorization else None
+    )
+    if not expected or not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Operations authorization required")
 
 _INCIDENTS: dict[UUID, PublicIncident] = {}
 _AUDIT_LOG: list[dict[str, str]] = []
@@ -57,7 +78,7 @@ def public_incidents() -> list[PublicIncident]:
     return list(_INCIDENTS.values())
 
 
-@app.post("/operations/incidents/{incident_id}/verify", response_model=PublicIncident)
+@app.post("/operations/incidents/{incident_id}/verify", response_model=PublicIncident, dependencies=[Depends(require_operations_token)])
 def verify_incident(incident_id: UUID, decision: VerificationDecision) -> PublicIncident:
     incident = _INCIDENTS.get(incident_id)
     if incident is None:
@@ -75,6 +96,6 @@ def verify_incident(incident_id: UUID, decision: VerificationDecision) -> Public
     return updated
 
 
-@app.get("/operations/audit-log")
+@app.get("/operations/audit-log", dependencies=[Depends(require_operations_token)])
 def audit_log() -> list[dict[str, str]]:
     return _AUDIT_LOG
